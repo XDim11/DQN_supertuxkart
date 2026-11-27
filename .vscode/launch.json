@@ -93,6 +93,60 @@
             "console": "integratedTerminal"
         },
         {
+            "name": "5f. Objetos: probar detección (nitro, caja, plátano)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/prueba_entorno.py",
+            "args": ["--recompensa", "--pasos", "1500"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5g. Objetos: empezar desde el checkpoint de supertuxkart3",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart4", "--train", "--continuar", "runs/supertuxkart3_checkpoint.pt", "--epsilon", "0.1"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5h. Objetos: continuar supertuxkart4",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart4", "--train", "--continuar"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5i. Modelo mejorado: entrenar supertuxkart5",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart5", "--train"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5j. Modelo mejorado: continuar supertuxkart5",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart5", "--train", "--continuar"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5k. Evaluar: comparar supertuxkart4 y supertuxkart5",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/evaluar.py",
+            "args": ["runs/supertuxkart4.pt", "runs/supertuxkart5.pt"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
             "name": "6. Carrera con pystk2 race (agente DQN)",
             "type": "debugpy",
             "request": "launch",

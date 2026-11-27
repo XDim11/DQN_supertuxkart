@@ -24,6 +24,7 @@ import itertools
 import os
 import random
 import shutil
+import time
 from datetime import datetime, timedelta
 
 import gymnasium as gym
@@ -34,7 +35,7 @@ import torch
 import yaml
 from torch import nn
 
-from stk_actor.dqn import DQN, cargar_archivo
+from stk_actor.dqn import DQN, cargar_archivo, cargar_red, pesos_de
 from experience_replay import ReplayMemory
 
 # Carpeta para logs, modelos y gráficos (vídeo 8, fase 1)
@@ -60,6 +61,7 @@ def make_env(
     recompensa_params=None,
     pistas=None,
     modo_pistas="aleatorio",
+    pistas_excluidas=None,
 ):
     """Crea el entorno. Para SuperTuxKart añade el adaptador KartDQNWrapper."""
     render_mode = "human" if render else None
@@ -81,7 +83,7 @@ def make_env(
         )
         # Elige la pista de cada episodio de la lista (perfil supertuxkart3) y siempre
         # añade info["pista"]; con pistas=None la elige el propio juego (track del YAML)
-        env = SelectorPistas(env, pistas, modo_pistas)
+        env = SelectorPistas(env, pistas, modo_pistas, pistas_excluidas=pistas_excluidas)
         # Solo para entrenar: recompensa alternativa (perfil supertuxkart2)
         if recompensa_params:
             env = RecompensaMejorada(env, **recompensa_params)
@@ -92,6 +94,35 @@ def make_env(
         return DetectorAtasco(env, **wrapper_params)
 
     return gym.make(env_id, render_mode=render_mode, **env_make_params)
+
+
+# Errores que aparecen cuando el proceso del juego (SuperTuxKart) se cierra de golpe
+ERRORES_JUEGO = (EOFError, ConnectionError)
+# Reinicios seguidos del juego antes de rendirse
+MAX_CAIDAS_SEGUIDAS = 5
+
+
+def cerrar_seguro(env):
+    """Cierra el entorno sin fallar aunque el proceso del juego ya no exista."""
+    try:
+        env.close()
+    except Exception:
+        pass
+    try:
+        # Evita un segundo BrokenPipeError cuando Python destruya el entorno
+        env.unwrapped._stk = None
+    except Exception:
+        pass
+
+
+def pista_en_curso(env):
+    """Pista que se estaba cargando o jugando (la guarda SelectorPistas)."""
+    actual = env
+    while actual is not None:
+        if hasattr(actual, "ultima_pista"):
+            return actual.ultima_pista
+        actual = getattr(actual, "env", None)
+    return None
 
 
 class Agent:
@@ -114,6 +145,11 @@ class Agent:
         self.epsilon_min = hyperparameters["epsilon_min"]
         self.stop_on_reward = hyperparameters["stop_on_reward"]
         self.fc1_nodes = hyperparameters["fc1_nodes"]
+        # Mejoras del modelo (perfil supertuxkart5). Por defecto, la DQN del tutorial.
+        self.capas_ocultas = int(hyperparameters.get("capas_ocultas", 1))  # 1 o 2
+        self.dueling = bool(hyperparameters.get("dueling", False))  # Dueling DQN
+        self.double_dqn = bool(hyperparameters.get("double_dqn", False))  # Double DQN
+        self.tipo_perdida = hyperparameters.get("loss", "mse")  # "mse" o "huber"
         # Cada cuántos pasos se optimiza la red (ver README: cambio respecto al vídeo)
         self.optimize_every_steps = hyperparameters.get("optimize_every_steps", 1)
         self.max_grad_norm = hyperparameters.get("max_grad_norm", 10.0)
@@ -123,13 +159,23 @@ class Agent:
         # Varias pistas (lista) y cómo elegirlas: "aleatorio" o "rotar"
         self.pistas = hyperparameters.get("pistas") or None
         self.modo_pistas = hyperparameters.get("modo_pistas", "aleatorio")
+        # Pistas que no se usan (p. ej. porque cierran el juego). Si una pista hace
+        # caer el juego dos veces durante el entrenamiento, se añade aquí sola.
+        self.pistas_excluidas = list(hyperparameters.get("pistas_excluidas") or [])
         # El "mejor modelo" se decide por la media de los últimos N episodios.
         # Con una pista basta 1 (como el vídeo); con varias, la recompensa depende
         # mucho de la pista que toque y conviene promediar.
         self.media_mejor_modelo = max(1, int(hyperparameters.get("media_mejor_modelo", 1)))
 
         # Vídeos 4-5, fase 8: función de pérdida y optimizador
-        self.loss_fn = nn.MSELoss()
+        # Huber (SmoothL1) es menos sensible a recompensas grandes y puntuales
+        # (meta, plátanos) que el error cuadrático (MSE) del tutorial
+        if self.tipo_perdida == "huber":
+            self.loss_fn = nn.SmoothL1Loss()
+        elif self.tipo_perdida == "mse":
+            self.loss_fn = nn.MSELoss()
+        else:
+            raise ValueError("loss debe ser 'mse' o 'huber'")
         self.optimizer = None
 
         # Rutas de salida (vídeo 8, fase 1)
@@ -175,18 +221,14 @@ class Agent:
             raise FileNotFoundError(f"No existe el archivo {ruta}")
         datos = cargar_archivo(ruta, device)
         completo = isinstance(datos, dict) and "policy" in datos
-        if completo:
-            pesos = datos["policy"]
-        elif isinstance(datos, dict) and "state_dict" in datos:
-            pesos = datos["state_dict"]
-        else:
-            pesos = datos
+        pesos = pesos_de(datos)
         try:
             policy_dqn.load_state_dict(pesos)
         except RuntimeError as e:
             raise RuntimeError(
-                f"Los pesos de {ruta} no encajan con la red actual. ¿Has cambiado fc1_nodes "
-                f"en hyperparameters.yml o la lista ACCIONES desde que se guardaron?\n{e}"
+                f"Los pesos de {ruta} no encajan con la red del perfil. ¿Es de otra "
+                f"arquitectura (fc1_nodes, capas_ocultas, dueling) o has cambiado la lista "
+                f"ACCIONES desde que se guardaron?\n{e}"
             ) from None
         return datos, completo
 
@@ -240,15 +282,28 @@ class Agent:
             last_graph_update_time = start_time
             self.log(f"{start_time.strftime(DATE_FORMAT)}: Empieza el entrenamiento...")
 
-        env = make_env(
-            self.env_id,
-            render,
-            self.env_make_params,
-            self.wrapper_params,
-            self.recompensa_params if is_training else None,
-            self.pistas,
-            self.modo_pistas,
-        )
+        def crear_env():
+            return make_env(
+                self.env_id,
+                render,
+                self.env_make_params,
+                self.wrapper_params,
+                self.recompensa_params if is_training else None,
+                self.pistas,
+                self.modo_pistas,
+                self.pistas_excluidas,
+            )
+
+        def recrear_env():
+            """Vuelve a lanzar el juego tras una caída (con reintentos)."""
+            for _ in range(3):
+                try:
+                    return crear_env()
+                except ERRORES_JUEGO:
+                    time.sleep(5)
+            return crear_env()
+
+        env = crear_env()
 
         try:
             num_actions = int(env.action_space.n)
@@ -258,14 +313,19 @@ class Agent:
             rewards_per_episode = []
 
             # Red de política (vídeos 1-3, fase 8)
-            policy_dqn = DQN(num_states, num_actions, self.fc1_nodes).to(device)
+            def crear_red():
+                return DQN(
+                    num_states, num_actions, self.fc1_nodes, self.capas_ocultas, self.dueling
+                ).to(device)
+
+            policy_dqn = crear_red()
 
             if is_training:
                 epsilon = self.epsilon_init
                 memory = ReplayMemory(self.replay_memory_size)
 
                 # Red objetivo (vídeos 4-5, fase 6)
-                target_dqn = DQN(num_states, num_actions, self.fc1_nodes).to(device)
+                target_dqn = crear_red()
                 target_dqn.load_state_dict(policy_dqn.state_dict())
 
                 self.optimizer = torch.optim.Adam(policy_dqn.parameters(), lr=self.learning_rate_a)
@@ -308,57 +368,101 @@ class Agent:
                 print(f"Épsilon inicial {epsilon:0.3f} | mínimo {self.epsilon_min:0.3f}")
             else:
                 # Modo prueba: --modelo RUTA o, por defecto, runs/<perfil>.pt
+                # La red se reconstruye a partir de los pesos, así se puede ver
+                # cualquier modelo aunque sea de otra arquitectura que el perfil
                 ruta_modelo = modelo or self.MODEL_FILE
-                self.cargar_pesos(ruta_modelo, policy_dqn)
-                policy_dqn.eval()
+                if not os.path.isfile(ruta_modelo):
+                    raise FileNotFoundError(f"No existe el archivo {ruta_modelo}")
+                policy_dqn = cargar_red(ruta_modelo, device)
+                if (policy_dqn.state_dim, policy_dqn.action_dim) != (num_states, num_actions):
+                    raise RuntimeError(
+                        f"{ruta_modelo} espera {policy_dqn.state_dim} entradas y "
+                        f"{policy_dqn.action_dim} acciones; el entorno da {num_states} y "
+                        f"{num_actions}. ¿Has cambiado la lista ACCIONES?"
+                    )
                 print(f"Probando el modelo {ruta_modelo} (sin exploración)")
 
             # Bucle infinito de episodios (vídeos 1-3, fase 10). Ctrl+C para parar.
+            historial_objetos = []  # nitros, cajas y plátanos de cada episodio
+            caidas_seguidas = 0  # reinicios seguidos del juego
+            caidas_por_pista = {}  # cuántas veces ha caído el juego en cada pista
             for episode in itertools.count(primer_episodio if is_training else 0):
-                state, _ = env.reset()
-                state = torch.tensor(state, dtype=torch.float, device=device)
+                try:
+                    state, _ = env.reset()
+                    state = torch.tensor(state, dtype=torch.float, device=device)
 
-                terminated = False
-                truncated = False
-                episode_reward = 0.0
-                recompensa_repo = 0.0  # recompensa original del repo (para comparar perfiles)
+                    terminated = False
+                    truncated = False
+                    episode_reward = 0.0
+                    recompensa_repo = 0.0  # recompensa original del repo (para comparar perfiles)
 
-                while not terminated and not truncated and episode_reward < self.stop_on_reward:
-                    # Épsilon-greedy (vídeos 4-5, fases 1 y 3)
-                    if is_training and random.random() < epsilon:
-                        action = env.action_space.sample()
-                        action = torch.tensor(action, dtype=torch.int64, device=device)
-                    else:
-                        with torch.no_grad():
-                            action = policy_dqn(state.unsqueeze(dim=0)).squeeze().argmax()
+                    while not terminated and not truncated and episode_reward < self.stop_on_reward:
+                        # Épsilon-greedy (vídeos 4-5, fases 1 y 3)
+                        if is_training and random.random() < epsilon:
+                            action = env.action_space.sample()
+                            action = torch.tensor(action, dtype=torch.int64, device=device)
+                        else:
+                            with torch.no_grad():
+                                action = policy_dqn(state.unsqueeze(dim=0)).squeeze().argmax()
 
-                    new_state, reward, terminated, truncated, info = env.step(action.item())
-                    episode_reward += float(reward)
-                    if isinstance(info, dict):
-                        recompensa_repo += float(info.get("recompensa_original", reward))
+                        new_state, reward, terminated, truncated, info = env.step(action.item())
+                        episode_reward += float(reward)
+                        if isinstance(info, dict):
+                            recompensa_repo += float(info.get("recompensa_original", reward))
 
-                    new_state = torch.tensor(new_state, dtype=torch.float, device=device)
-                    reward = torch.tensor(reward, dtype=torch.float, device=device)
+                        new_state = torch.tensor(new_state, dtype=torch.float, device=device)
+                        reward = torch.tensor(reward, dtype=torch.float, device=device)
 
-                    if is_training:
-                        # Se guarda 'terminated' (fin real) y no 'truncated' (corte por tiempo
-                        # o atasco): en un corte el futuro sigue existiendo.
-                        memory.append((state, action, new_state, reward, terminated))
-                        step_count += 1
+                        if is_training:
+                            # Se guarda 'terminated' (fin real) y no 'truncated' (corte por tiempo
+                            # o atasco): en un corte el futuro sigue existiendo.
+                            memory.append((state, action, new_state, reward, terminated))
+                            step_count += 1
 
-                        # Optimizar con un lote (vídeos 4-5, fase 7)
-                        if (
-                            len(memory) > self.mini_batch_size
-                            and step_count % self.optimize_every_steps == 0
-                        ):
-                            mini_batch = memory.sample(self.mini_batch_size)
-                            self.optimize(mini_batch, policy_dqn, target_dqn)
+                            # Optimizar con un lote (vídeos 4-5, fase 7)
+                            if (
+                                len(memory) > self.mini_batch_size
+                                and step_count % self.optimize_every_steps == 0
+                            ):
+                                mini_batch = memory.sample(self.mini_batch_size)
+                                self.optimize(mini_batch, policy_dqn, target_dqn)
 
-                        # Sincronizar red objetivo (vídeos 4-5, fase 6)
-                        if step_count % self.network_sync_rate == 0:
-                            target_dqn.load_state_dict(policy_dqn.state_dict())
+                            # Sincronizar red objetivo (vídeos 4-5, fase 6)
+                            if step_count % self.network_sync_rate == 0:
+                                target_dqn.load_state_dict(policy_dqn.state_dict())
 
-                    state = new_state
+                        state = new_state
+                except ERRORES_JUEGO as error:
+                    # El proceso del juego se ha cerrado (suele pasar al cargar una
+                    # pista, sobre todo con --render). Se reinicia el juego y se sigue:
+                    # la red, el optimizador y la memoria de experiencias se conservan.
+                    pista = pista_en_curso(env)
+                    caidas_seguidas += 1
+                    self.log(
+                        f"{datetime.now().strftime(DATE_FORMAT)}: El juego se ha cerrado "
+                        f"({type(error).__name__}) en la pista {pista or 'desconocida'}. "
+                        f"Reiniciando el juego ({caidas_seguidas}/{MAX_CAIDAS_SEGUIDAS})..."
+                    )
+                    if pista:
+                        caidas_por_pista[pista] = caidas_por_pista.get(pista, 0) + 1
+                        if caidas_por_pista[pista] >= 2 and pista not in self.pistas_excluidas:
+                            self.pistas_excluidas.append(pista)
+                            self.log(
+                                f"{datetime.now().strftime(DATE_FORMAT)}: La pista {pista} ha "
+                                f"cerrado el juego 2 veces: se excluye en este entrenamiento. "
+                                f"Para excluirla siempre, añádela a pistas_excluidas en "
+                                f"hyperparameters.yml"
+                            )
+                    if caidas_seguidas > MAX_CAIDAS_SEGUIDAS:
+                        raise RuntimeError(
+                            "El juego se ha cerrado demasiadas veces seguidas. Prueba sin "
+                            "--render o revisa el controlador de la tarjeta gráfica."
+                        ) from error
+                    cerrar_seguro(env)
+                    time.sleep(3)
+                    env = recrear_env()
+                    continue  # el episodio a medias no cuenta
+                caidas_seguidas = 0
 
                 rewards_per_episode.append(episode_reward)
 
@@ -382,11 +486,9 @@ class Agent:
                             torch.save(
                                 {
                                     "state_dict": policy_dqn.state_dict(),
-                                    # int(): Discrete.n es un entero de numpy y
-                                    # torch.load(weights_only=True) lo rechaza
-                                    "state_dim": int(num_states),
-                                    "action_dim": int(num_actions),
-                                    "hidden_dim": int(self.fc1_nodes),
+                                    # tamaños y arquitectura, como enteros de Python
+                                    # (torch.load con weights_only=True rechaza numpy)
+                                    **policy_dqn.arquitectura(),
                                 },
                                 ACTOR_FILE,
                             )
@@ -428,10 +530,34 @@ class Agent:
                             extra += " | dirección contraria"
                         if self.recompensa_params:
                             extra += f" | recompensa del repo {recompensa_repo:0.1f}"
+                    objetos = info.get("objetos") if isinstance(info, dict) else None
+                    usa_objetos = any(
+                        self.recompensa_params.get(k)
+                        for k in ("premio_nitro", "premio_caja", "castigo_platano")
+                    )
+                    if objetos and usa_objetos:
+                        extra += (
+                            f" | plátanos {objetos['platanos']} nitros {objetos['nitros']}"
+                            f" cajas {objetos['cajas']}"
+                        )
+                        historial_objetos.append(objetos)
                     print(
                         f"Episodio {episode}: recompensa {episode_reward:0.1f} | "
                         f"épsilon {epsilon:0.3f} | pasos totales {step_count}{extra}"
                     )
+                    # Cada 50 episodios: media de objetos, para ver si aprende a
+                    # esquivar plátanos y recoger nitro y cajas
+                    if historial_objetos and len(historial_objetos) % 50 == 0:
+                        ultimos = historial_objetos[-50:]
+                        medias = {
+                            k: np.mean([o[k] for o in ultimos])
+                            for k in ("platanos", "nitros", "cajas")
+                        }
+                        self.log(
+                            f"{datetime.now().strftime(DATE_FORMAT)}: Media de los últimos 50 "
+                            f"episodios: plátanos {medias['platanos']:.2f} | nitros "
+                            f"{medias['nitros']:.2f} | cajas {medias['cajas']:.2f}"
+                        )
                 else:
                     pista = info.get("pista") if isinstance(info, dict) else None
                     print(
@@ -440,24 +566,35 @@ class Agent:
                     )
         finally:
             # Importante en SuperTuxKart: cierra el proceso del juego
-            env.close()
+            cerrar_seguro(env)
 
     def save_graph(self, rewards_per_episode, epsilon_history):
-        fig = plt.figure(1)
+        """Gráfico de recompensa (cada episodio y media de 100) y de épsilon."""
+        recompensas = np.asarray(rewards_per_episode, dtype=float)
+        episodios = np.arange(len(recompensas))
 
-        # Media de recompensas de los últimos 100 episodios
-        mean_rewards = np.zeros(len(rewards_per_episode))
-        for x in range(len(mean_rewards)):
-            mean_rewards[x] = np.mean(rewards_per_episode[max(0, x - 99) : (x + 1)])
-        plt.subplot(121)
-        plt.ylabel("Recompensa media (100 ep.)")
-        plt.plot(mean_rewards)
+        # Media de los últimos 100 episodios (vectorizada con suma acumulada)
+        acumulada = np.cumsum(np.insert(recompensas, 0, 0.0))
+        inicio = np.maximum(0, episodios - 99)
+        media = (acumulada[episodios + 1] - acumulada[inicio]) / (episodios + 1 - inicio)
 
-        plt.subplot(122)
-        plt.ylabel("Épsilon")
-        plt.plot(epsilon_history)
+        fig, (ax1, ax2) = plt.subplots(
+            1, 2, figsize=(11, 4), gridspec_kw={"width_ratios": [3, 1]}
+        )
+        ax1.plot(episodios, recompensas, color="#9bb7d4", lw=0.5, alpha=0.7, label="Episodio")
+        ax1.plot(episodios, media, color="#1f4e79", lw=2, label="Media de 100 episodios")
+        ax1.set_title(f"Recompensa ({self.hyperparameter_set})")
+        ax1.set_xlabel("Episodio")
+        ax1.grid(alpha=0.3)
+        ax1.legend(loc="lower right", frameon=False)
 
-        plt.subplots_adjust(wspace=1.0, hspace=1.0)
+        ax2.plot(np.arange(len(epsilon_history)), epsilon_history, color="#c0504d")
+        ax2.set_title("Épsilon")
+        ax2.set_xlabel("Episodio")
+        ax2.set_ylim(0, 1.05)
+        ax2.grid(alpha=0.3)
+
+        fig.tight_layout()
         fig.savefig(self.GRAPH_FILE)
         plt.close(fig)
 
@@ -474,9 +611,17 @@ class Agent:
 
         # Fase 5: Q objetivo de todo el lote a la vez
         with torch.no_grad():
-            target_q = rewards + (1 - terminations) * self.discount_factor_g * target_dqn(
-                new_states
-            ).max(dim=1)[0]
+            if self.double_dqn:
+                # Double DQN: la red de política ELIGE la mejor acción del estado
+                # siguiente y la red objetivo la VALORA. Evita que la DQN sobreestime
+                # los valores Q al elegir y valorar con la misma red.
+                mejores = policy_dqn(new_states).argmax(dim=1)
+                q_siguiente = (
+                    target_dqn(new_states).gather(dim=1, index=mejores.unsqueeze(dim=1)).squeeze(dim=1)
+                )
+            else:
+                q_siguiente = target_dqn(new_states).max(dim=1)[0]
+            target_q = rewards + (1 - terminations) * self.discount_factor_g * q_siguiente
 
         # Fase 6: Q actual de la acción tomada en cada experiencia
         current_q = policy_dqn(states).gather(dim=1, index=actions.unsqueeze(dim=1)).squeeze(dim=1)

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+
+# Entrenamientos / training runs (logs, modelos, checkpoints, gráficos, copias)
+runs/
+*.tmp
+
+# Resultados y vídeos de carreras / race results and videos
+resultados*.json
+results*.json
+*.mp4
+
+# Entornos / environments
+.venv/
+venv/
+
+# Ajustes personales de VS Code (launch.json sí se sube)
+.vscode/*
+!.vscode/launch.json
+
+# Paquetes de dependencias de Windows descargados
+dependencies-win-*.zip
+
+# stk_actor/pystk_actor.pth (el agente entrenado) SÍ se sube, para poder
+# competir tras clonar el repositorio.

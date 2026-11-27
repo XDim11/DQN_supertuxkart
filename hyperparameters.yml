@@ -100,8 +100,9 @@ supertuxkart3:
   fc1_nodes: 512                # debe ser igual que en supertuxkart2 para continuar
   optimize_every_steps: 4
   max_grad_norm: 10
-  pistas: null                    # una al azar en cada episodio (o null = todas las del juego)
+  pistas: null                  # null = pista al azar entre todas; o una lista: [lighthouse, zengarden]
   modo_pistas: aleatorio        # "aleatorio" o "rotar" (por orden)
+  pistas_excluidas: []          # pistas que no se usan, p. ej. [black_forest]
   media_mejor_modelo: 20        # mejor modelo = mejor media de 20 episodios seguidos
   env_make_params:
     track: null                 # la elige 'pistas' (si 'pistas' es null: aleatoria entre todas)
@@ -123,4 +124,106 @@ supertuxkart3:
     pasos_contrario: 3
     premio_meta: 10.0
     premio_posicion_final: 10.0
+    escala: 1.0
+
+# --- SuperTuxKart con objetos: nitro, cajas regalo y plátanos (todas las pistas) ---
+# Igual que supertuxkart3 y además premia coger nitro y cajas y castiga pisar plátanos.
+# Para continuar desde lo aprendido en supertuxkart3:
+#   python agent.py supertuxkart4 --train --continuar runs/supertuxkart3_checkpoint.pt --epsilon 0.1
+supertuxkart4:
+  env_id: supertuxkart/flattened_multidiscrete-v0
+  replay_memory_size: 200000
+  mini_batch_size: 64
+  epsilon_init: 1
+  epsilon_decay: 0.99
+  epsilon_min: 0.05
+  network_sync_rate: 1000
+  learning_rate_a: 0.0001
+  discount_factor_g: 0.99
+  stop_on_reward: 100000
+  fc1_nodes: 512                # debe ser igual que en supertuxkart3 para continuar
+  optimize_every_steps: 4
+  max_grad_norm: 10
+  pistas: null                  # null = pista al azar entre todas; o una lista: [lighthouse, zengarden]
+  modo_pistas: aleatorio
+  pistas_excluidas: []          # pistas que no se usan, p. ej. [black_forest]
+  media_mejor_modelo: 20
+  env_make_params:
+    track: null
+    num_kart: 3
+    difficulty: 0
+    laps: 1
+    max_episode_steps: 1500
+  wrapper_params:
+    max_steps_sin_progreso: 100
+    castigo: 1.0
+  recompensa_params:
+    peso_avance: 1.0
+    premio_adelantar: 1.0
+    castigo_tiempo: 0.01
+    castigo_fuera_pista: 0.2
+    margen_pista: 0.0
+    castigo_contrario: 0.5
+    umbral_contrario: 0.1
+    pasos_contrario: 3
+    premio_meta: 10.0
+    premio_posicion_final: 10.0
+    premio_nitro: 0.3             # al coger nitro (solo avanzando)
+    premio_caja: 0.3              # al coger una caja regalo (solo avanzando)
+    castigo_platano: 1.0          # al pisar un plátano (paracaídas, yunque o bomba)
+    max_premios_objetos: 5        # tope de premios de nitro + cajas por episodio
+    escala: 1.0
+
+# --- Modelo mejorado: Double DQN + pérdida Huber + dos capas ocultas ---
+# Recompensa y pistas de supertuxkart4. La red es distinta (2 capas de 256), así que
+# NO se puede continuar desde supertuxkart4: se entrena de cero.
+#   python agent.py supertuxkart5 --train
+# Para comparar con datos:
+#   python evaluar.py runs/supertuxkart4.pt runs/supertuxkart5.pt
+supertuxkart5:
+  env_id: supertuxkart/flattened_multidiscrete-v0
+  replay_memory_size: 200000
+  mini_batch_size: 64
+  epsilon_init: 1
+  epsilon_decay: 0.99
+  epsilon_min: 0.05
+  network_sync_rate: 1000
+  learning_rate_a: 0.0001
+  discount_factor_g: 0.99
+  stop_on_reward: 100000
+  fc1_nodes: 256                # neuronas de cada capa oculta
+  capas_ocultas: 2              # 1 = red del tutorial, 2 = más capacidad
+  dueling: false                # true = Dueling DQN (opcional, para probar después)
+  double_dqn: true              # Double DQN: evita sobreestimar los valores Q
+  loss: huber                   # "huber" (SmoothL1) o "mse" (la del tutorial)
+  optimize_every_steps: 4
+  max_grad_norm: 10
+  pistas: null                  # null = pista al azar entre todas; o una lista: [lighthouse, zengarden]
+  modo_pistas: aleatorio
+  pistas_excluidas: []          # pistas que no se usan, p. ej. [black_forest]
+  media_mejor_modelo: 20
+  env_make_params:
+    track: null
+    num_kart: 3
+    difficulty: 0
+    laps: 1
+    max_episode_steps: 1500
+  wrapper_params:
+    max_steps_sin_progreso: 100
+    castigo: 1.0
+  recompensa_params:
+    peso_avance: 1.0
+    premio_adelantar: 1.0
+    castigo_tiempo: 0.01
+    castigo_fuera_pista: 0.2
+    margen_pista: 0.0
+    castigo_contrario: 0.5
+    umbral_contrario: 0.1
+    pasos_contrario: 3
+    premio_meta: 10.0
+    premio_posicion_final: 10.0
+    premio_nitro: 0.3
+    premio_caja: 0.3
+    castigo_platano: 1.0
+    max_premios_objetos: 5
     escala: 1.0

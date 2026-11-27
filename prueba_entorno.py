@@ -5,7 +5,8 @@ de partida, igual que la prueba de Flappy Bird con acciones 0/1.
 
     python prueba_entorno.py                 # con el adaptador para la DQN
     python prueba_entorno.py --sin-wrapper   # observaciones originales del entorno
-    python prueba_entorno.py --recompensa    # muestra la recompensa mejorada (supertuxkart2)
+    python prueba_entorno.py --recompensa    # recompensa de supertuxkart4 y avisos de objetos
+    python prueba_entorno.py --recompensa supertuxkart2   # recompensa de otro perfil
 """
 
 import argparse
@@ -26,8 +27,12 @@ def main():
     parser.add_argument("--pasos", type=int, default=300)
     parser.add_argument(
         "--recompensa",
-        action="store_true",
-        help="Aplica la recompensa del perfil supertuxkart2 y muestra fuera de pista / contrario",
+        nargs="?",
+        const="supertuxkart4",
+        default=None,
+        metavar="PERFIL",
+        help="Aplica la recompensa de un perfil (por defecto supertuxkart4) y muestra "
+        "los avisos: fuera de pista, contrario, nitro, caja y plátano",
     )
     args = parser.parse_args()
 
@@ -43,7 +48,8 @@ def main():
 
     if args.recompensa:
         with open("hyperparameters.yml", encoding="utf-8") as f:
-            params = yaml.safe_load(f)["supertuxkart2"]["recompensa_params"]
+            params = yaml.safe_load(f)[args.recompensa]["recompensa_params"]
+        print(f"Recompensa del perfil {args.recompensa}")
         env = RecompensaMejorada(env, **params)
 
     if not args.sin_wrapper:
@@ -64,6 +70,12 @@ def main():
                 avisos.append("FUERA DE PISTA")
             if info.get("contrario"):
                 avisos.append("CONTRARIO")
+            if info.get("nitro"):
+                avisos.append("NITRO")
+            if info.get("caja"):
+                avisos.append("CAJA")
+            if info.get("platano"):
+                avisos.append("PLÁTANO")
             if paso % 20 == 0 or avisos:
                 print(
                     f"paso {paso:4d} | acción {action} | recompensa {reward:7.3f} | "
@@ -74,6 +86,8 @@ def main():
                 print("Fin del episodio:", "terminado" if terminated else "cortado")
                 break
         print(f"Recompensa total: {total:0.1f}")
+        if info.get("objetos"):
+            print("Objetos en el episodio:", info["objetos"])
     finally:
         env.close()
 

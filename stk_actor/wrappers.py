@@ -91,6 +91,27 @@ def accion_a_multidiscreto(accion, claves, nvec):
     return vector
 
 
+def _valores_objetos():
+    """Valores de los enums del juego: adjuntos que pone un plátano y powerup "nada".
+
+    En el código de SuperTuxKart (Attachment::hitBanana) pisar un plátano pone un
+    paracaídas, un yunque o una bomba. Se leen de pystk2 para no depender de los
+    números; si no se puede, se usan los de STK (PARACHUTE=0, ANVIL=1, BOMB=2,
+    POWERUP_NOTHING=0).
+    """
+    try:
+        import pystk2
+
+        adjunto = pystk2.Attachment.Type
+        powerup = pystk2.Powerup.Type
+        return (
+            {adjunto.PARACHUTE.value, adjunto.ANVIL.value, adjunto.BOMB.value},
+            powerup.NOTHING.value,
+        )
+    except Exception:
+        return {0, 1, 2}, 0
+
+
 def _buscar_flattener(env):
     """Busca el FlattenerWrapper del repositorio en la cadena de wrappers."""
     actual = env
@@ -199,6 +220,15 @@ class RecompensaMejorada(gym.Wrapper):
               umbral_contrario metros en el sentido de la pista durante
               pasos_contrario pasos seguidos (marcha atrás o dar la vuelta)
         + al cruzar la meta: premio_meta + premio_posicion_final * (N - pos) / (N - 1)
+    Objetos de la pista (opcionales, 0 = desactivado; perfil supertuxkart4):
+        + premio_nitro al coger nitro          (sube `energy`, la reserva de nitro)
+        + premio_caja al coger una caja regalo (aparece un objeto en `powerup_type`
+              o sube `powerup_count`)
+        - castigo_platano al pisar un plátano  (el juego le pone un paracaídas, un
+              yunque o una bomba: Attachment::hitBanana en el código de STK)
+        Los premios de nitro y caja solo cuentan si el kart avanza y como máximo
+        max_premios_objetos veces por episodio, para que no aprenda a dar vueltas
+        sobre objetos que reaparecen.
     y todo multiplicado por `escala`.
 
     Usa solo datos que ya da el entorno: info["distance"] (avance acumulado),
@@ -221,9 +251,18 @@ class RecompensaMejorada(gym.Wrapper):
         castigo_contrario=0.5,
         umbral_contrario=0.1,
         pasos_contrario=3,
+        premio_nitro=0.0,
+        premio_caja=0.0,
+        castigo_platano=0.0,
+        max_premios_objetos=5,
+        contar_objetos=False,
         escala=1.0,
     ):
         super().__init__(env)
+        self.premio_nitro = premio_nitro
+        self.premio_caja = premio_caja
+        self.castigo_platano = castigo_platano
+        self.max_premios_objetos = int(max_premios_objetos)
         self.peso_avance = peso_avance
         self.premio_adelantar = premio_adelantar
         self.castigo_tiempo = castigo_tiempo
@@ -249,11 +288,75 @@ class RecompensaMejorada(gym.Wrapper):
             print("Aviso: no se encontraron center_path_distance/paths_width; "
                   "se desactiva el castigo por salirse de la pista")
 
+        # Posición de los campos de objetos en los vectores "continuous" y "discrete"
+        self._i_energia = self._indice_continuo(flattener, "energy")
+        self._i_tiempo_adjunto = self._indice_continuo(flattener, "attachment_time_left")
+        indices_discretos = self._indices_discretos(env)
+        self._i_adjunto = indices_discretos.get("attachment")
+        self._i_powerup = indices_discretos.get("powerup_type")
+        self._i_num_powerup = indices_discretos.get("powerup_count")
+        self._adjuntos_platano, self._powerup_nada = _valores_objetos()
+        # contar_objetos: cuenta nitros, cajas y plátanos aunque no den recompensa
+        # (lo usa evaluar.py)
+        self._usa_objetos = bool(
+            contar_objetos or self.premio_nitro or self.premio_caja or self.castigo_platano
+        )
+        if self._usa_objetos and None in (
+            self._i_energia, self._i_tiempo_adjunto, self._i_adjunto,
+            self._i_powerup, self._i_num_powerup,
+        ):
+            print("Aviso: faltan campos de objetos en la observación; "
+                  "se desactivan los premios y castigos por objetos")
+            self._usa_objetos = False
+
+    @staticmethod
+    def _indice_continuo(flattener, clave):
+        claves = flattener.continuous_keys
+        return flattener.indices[claves.index(clave)] if clave in claves else None
+
+    @staticmethod
+    def _indices_discretos(env):
+        """Posición de cada clave discreta en el vector "discrete" (mismo orden que
+        SpaceFlattener: claves ordenadas; Discrete ocupa 1 y MultiDiscrete len(nvec))."""
+        fw = _buscar_flattener(env)
+        espacio = fw.env.observation_space
+        indices, posicion = {}, 0
+        for clave in fw.observation_flattener.discrete_keys:
+            indices[clave] = posicion
+            sub = espacio[clave]
+            posicion += len(sub.nvec) if isinstance(sub, spaces.MultiDiscrete) else 1
+        return indices
+
+    def _leer_objetos(self, obs):
+        continuo, discreto = obs["continuous"], obs["discrete"]
+        return (
+            float(continuo[self._i_energia]),
+            int(discreto[self._i_adjunto]),
+            float(continuo[self._i_tiempo_adjunto]),
+            int(discreto[self._i_powerup]),
+            int(discreto[self._i_num_powerup]),
+        )
+
+    def eventos_objetos(self, anterior, actual):
+        """Compara dos pasos seguidos y devuelve (nitro, caja, plátano)."""
+        energia0, adjunto0, tiempo0, powerup0, num0 = anterior
+        energia, adjunto, tiempo, powerup, num = actual
+        nitro = energia > energia0 + 1e-3
+        caja = (powerup0 == self._powerup_nada and powerup != self._powerup_nada) or (
+            powerup == powerup0 != self._powerup_nada and num > num0
+        )
+        platano = adjunto in self._adjuntos_platano and (
+            adjunto != adjunto0 or tiempo > tiempo0 + 0.5
+        )
+        return nitro, caja, platano
+
     def reset(self, **kwargs):
         obs, info = self.env.reset(**kwargs)
         self._distancia_anterior = 0.0  # el entorno pone el avance a 0 al empezar
         self._posicion_anterior = None
         self._pasos_retrocediendo = 0
+        self._objetos_anterior = self._leer_objetos(obs) if self._usa_objetos else None
+        self._contador = {"nitros": 0, "cajas": 0, "platanos": 0}
         return obs, info
 
     def fuera_de_pista(self, obs):
@@ -293,6 +396,26 @@ class RecompensaMejorada(gym.Wrapper):
         if contrario:
             r -= self.castigo_contrario
 
+        # Objetos de la pista: nitro, cajas regalo y plátanos
+        nitro = caja = platano = False
+        if self._usa_objetos:
+            actual = self._leer_objetos(obs)
+            nitro, caja, platano = self.eventos_objetos(self._objetos_anterior, actual)
+            self._objetos_anterior = actual
+            premiados = self._contador["nitros"] + self._contador["cajas"]
+            puede_premiar = avance > 0 and premiados < self.max_premios_objetos
+            if nitro:
+                self._contador["nitros"] += 1
+                if puede_premiar:
+                    r += self.premio_nitro
+            if caja:
+                self._contador["cajas"] += 1
+                if puede_premiar:
+                    r += self.premio_caja
+            if platano:
+                self._contador["platanos"] += 1
+                r -= self.castigo_platano
+
         if terminated:  # ha cruzado la meta
             r += self.premio_meta
             if posicion is not None and self.num_kart and self.num_kart > 1:
@@ -307,6 +430,10 @@ class RecompensaMejorada(gym.Wrapper):
             "recompensa_original": float(recompensa_original),
             "fuera_pista": fuera,
             "contrario": contrario,
+            "nitro": nitro,
+            "caja": caja,
+            "platano": platano,
+            "objetos": dict(self._contador),
         }
         return obs, r * self.escala, terminated, truncated, info
 
@@ -322,15 +449,21 @@ class SelectorPistas(gym.Wrapper):
     Cambia `default_track` del entorno base antes de cada reset (es el atributo que
     usa el propio repo en reset_race) y añade info["pista"] con la pista actual.
 
-    Con pistas=None no elige nada (decide el propio juego según `track`) y solo
-    añade info["pista"] para saber qué pista ha tocado.
+    Con pistas=None elige al azar entre todas las pistas de carrera del juego (lo
+    mismo que hace el repo con track=None), pero eligiéndola aquí se sabe qué pista
+    se está cargando: si el juego se cierra al cargarla, agent.py puede decir cuál
+    era y excluirla (pistas_excluidas).
     """
 
-    def __init__(self, env, pistas, modo="aleatorio", semilla=None):
+    def __init__(self, env, pistas, modo="aleatorio", semilla=None, pistas_excluidas=None):
         super().__init__(env)
         import random
 
         self.pistas = list(pistas) if pistas else None
+        self.excluidas = set(pistas_excluidas or [])
+        self.ultima_pista = None
+        # Pista fija del YAML (env_make_params.track): si la hay y no hay lista, se respeta
+        self._pista_fija = getattr(env.unwrapped, "default_track", None)
         if modo not in ("aleatorio", "rotar"):
             raise ValueError("modo_pistas debe ser 'aleatorio' o 'rotar'")
         self.modo = modo
@@ -346,14 +479,30 @@ class SelectorPistas(gym.Wrapper):
                     f"Pistas disponibles: {sorted(disponibles)}"
                 )
 
+    def candidatas(self):
+        """Pistas entre las que elegir: la lista, o todas las del juego, sin las excluidas."""
+        base = self.pistas or list(getattr(self.env.unwrapped, "TRACKS", []) or [])
+        quedan = [p for p in base if p not in self.excluidas]
+        if base and not quedan:
+            raise RuntimeError("Todas las pistas están excluidas (pistas_excluidas)")
+        return quedan
+
     def reset(self, **kwargs):
-        if self.pistas:
-            if self.modo == "rotar":
-                pista = self.pistas[self._siguiente % len(self.pistas)]
+        if not self.pistas and self._pista_fija:
+            # Una sola pista (perfiles supertuxkart1/2): no se elige nada
+            self.ultima_pista = self._pista_fija
+            obs, info = self.env.reset(**kwargs)
+            return obs, {**info, "pista": self._pista_fija}
+        candidatas = self.candidatas()
+        if candidatas:
+            if self.modo == "rotar" and self.pistas:
+                pista = candidatas[self._siguiente % len(candidatas)]
                 self._siguiente += 1
             else:
-                pista = self._azar.choice(self.pistas)
+                pista = self._azar.choice(candidatas)
             self.env.unwrapped.default_track = pista
+            self.ultima_pista = pista
+        # (si el juego no da la lista de pistas, la elige él: default_track se queda igual)
         obs, info = self.env.reset(**kwargs)
         pista = getattr(self.env.unwrapped, "current_track", None)
         return obs, {**info, "pista": pista}

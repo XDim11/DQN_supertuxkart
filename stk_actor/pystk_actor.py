@@ -14,7 +14,7 @@ from pathlib import Path
 
 import torch
 
-from .dqn import DQN, cargar_archivo
+from .dqn import cargar_red as cargar_red_archivo
 from .wrappers import KartDQNWrapper
 
 # Entorno registrado en pystk2-gymnasium sobre el que se aplican los wrappers
@@ -22,7 +22,6 @@ env_name = "supertuxkart/flattened_multidiscrete-v0"
 player_name = "DQN"
 
 PESOS = "pystk_actor.pth"
-
 
 
 def get_wrappers():
@@ -35,29 +34,22 @@ def create_state():
 
 
 def cargar_red(module_dir, device="cpu"):
+    """Carga la red de pystk_actor.pth (cualquier arquitectura: la deduce de los pesos)."""
     ruta = Path(module_dir) / PESOS
     if not ruta.is_file():
         raise FileNotFoundError(
             f"No existe {ruta}. Entrena antes con: python agent.py supertuxkart1 --train"
         )
-    checkpoint = cargar_archivo(ruta, device)
-    red = DQN(
-        int(checkpoint["state_dim"]),
-        int(checkpoint["action_dim"]),
-        int(checkpoint["hidden_dim"]),
-    )
-    red.load_state_dict(checkpoint["state_dict"])
-    red.to(device).eval()
-    return red
+    return cargar_red_archivo(ruta, device)
 
 
 def get_actor(module_dir, observation_space, action_space):
     red = cargar_red(module_dir)
 
-    assert observation_space.shape[0] == red.fc1.in_features, (
+    assert observation_space.shape[0] == red.state_dim, (
         "El tamaño del estado no coincide con el de la red entrenada"
     )
-    assert action_space.n == red.output.out_features, (
+    assert action_space.n == red.action_dim, (
         "El número de acciones no coincide con el de la red entrenada"
     )
 
