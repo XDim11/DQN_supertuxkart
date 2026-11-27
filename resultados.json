@@ -1,0 +1,22 @@
+{
+  "type": "results",
+  "track": "stk_enterprise",
+  "steps": 1500,
+  "elapsed_seconds": 40.24,
+  "results": [
+    {
+      "key": 0,
+      "name": "DQN",
+      "reward": 0.9000122070312501,
+      "position": 2,
+      "avg_action_time": 0.0005851827322815856
+    },
+    {
+      "key": 1,
+      "name": "Heuristic",
+      "reward": -0.09951553344726563,
+      "position": 3,
+      "avg_action_time": 6.562100075340519e-05
+    }
+  ]
+}

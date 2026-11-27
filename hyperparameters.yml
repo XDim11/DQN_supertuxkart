@@ -1,0 +1,126 @@
+# Perfiles de hiperparámetros (vídeos 1-3, fase 11).
+# Uso: python agent.py <perfil> --train
+
+# --- CartPole: para depurar el algoritmo antes de ir a SuperTuxKart ---
+cartpole1:
+  env_id: CartPole-v1
+  replay_memory_size: 100000   # tamaño de la memoria de experiencias
+  mini_batch_size: 32          # experiencias por lote
+  epsilon_init: 1              # 1 = 100% aleatorio al principio
+  epsilon_decay: 0.995         # se multiplica al final de cada episodio
+  epsilon_min: 0.05            # exploración mínima
+  network_sync_rate: 10        # pasos entre copias a la red objetivo
+  learning_rate_a: 0.001       # tasa de aprendizaje (alfa)
+  discount_factor_g: 0.99      # factor de descuento (gamma)
+  stop_on_reward: 100000       # corta el episodio al llegar a esta recompensa
+  fc1_nodes: 10                # neuronas de la capa oculta
+  optimize_every_steps: 1
+  env_make_params:
+    max_episode_steps: 100000  # CartPole-v1 corta a 500 pasos; así puede llegar a 100.000
+
+# --- SuperTuxKart (equivale al perfil flappybird1 del vídeo 8) ---
+supertuxkart1:
+  env_id: supertuxkart/flattened_multidiscrete-v0
+  replay_memory_size: 200000
+  mini_batch_size: 64
+  epsilon_init: 1
+  epsilon_decay: 0.99          # por episodio: ~300 episodios hasta llegar a 0.05
+  epsilon_min: 0.05
+  network_sync_rate: 1000
+  learning_rate_a: 0.0001
+  discount_factor_g: 0.99
+  stop_on_reward: 100000
+  fc1_nodes: 512
+  optimize_every_steps: 4      # una optimización cada 4 pasos de juego
+  max_grad_norm: 10
+  env_make_params:             # parámetros de gym.make para pystk2-gymnasium
+    track: lighthouse          # pista fija para aprender antes; null = aleatoria
+    num_kart: 3                # karts en carrera (incluido el nuestro)
+    difficulty: 0              # nivel de los bots: 0 (fácil) a 2 (difícil)
+    laps: 1
+    max_episode_steps: 1500    # 1 paso = 0,1 s de juego
+  wrapper_params:              # parámetros de DetectorAtasco (stk_actor/wrappers.py)
+    max_steps_sin_progreso: 100   # (DetectorAtasco) corta el episodio si no avanza en 10 s
+
+# --- SuperTuxKart con recompensa mejorada (RecompensaMejorada en stk_actor/wrappers.py) ---
+# Igual que supertuxkart1, pero premia conducir bien en vez de la posición en cada paso.
+# Las cifras de recompensa NO se pueden comparar con supertuxkart1: compara con carreras
+# (pystk2 race) o con la "recompensa del repo" que se imprime en cada episodio.
+supertuxkart2:
+  env_id: supertuxkart/flattened_multidiscrete-v0
+  replay_memory_size: 200000
+  mini_batch_size: 64
+  epsilon_init: 1
+  epsilon_decay: 0.99
+  epsilon_min: 0.05
+  network_sync_rate: 1000
+  learning_rate_a: 0.0001
+  discount_factor_g: 0.99
+  stop_on_reward: 100000
+  fc1_nodes: 512
+  optimize_every_steps: 4
+  max_grad_norm: 10
+  env_make_params:
+    track: lighthouse
+    num_kart: 3
+    difficulty: 0
+    laps: 1
+    max_episode_steps: 1500
+  wrapper_params:
+    max_steps_sin_progreso: 100   # corta el episodio si no avanza en 10 s...
+    castigo: 1.0                  # ...y resta 1 en ese paso (como "morir")
+  recompensa_params:              # solo se usa al entrenar
+    peso_avance: 1.0              # x metros avanzados / 10 en cada paso
+    premio_adelantar: 1.0         # +1 por adelantar, -1 por ser adelantado
+    castigo_tiempo: 0.01          # pequeño castigo por paso
+    castigo_fuera_pista: 0.2      # por paso fuera del ancho de la pista
+    margen_pista: 0.0             # 0.2 = tolera salirse un 20 % del medio ancho
+    castigo_contrario: 0.5        # por paso yendo en dirección contraria
+    umbral_contrario: 0.1         # metros de retroceso por paso para contar
+    pasos_contrario: 3            # pasos seguidos retrocediendo para castigar
+    premio_meta: 10.0             # al cruzar la meta
+    premio_posicion_final: 10.0   # extra al terminar: 10 si 1.º, 0 si último
+    escala: 1.0                   # multiplica toda la recompensa
+
+# --- SuperTuxKart en varias pistas (recompensa de supertuxkart2) ---
+# Para continuar desde lo aprendido en una sola pista:
+#   python agent.py supertuxkart3 --train --continuar runs/supertuxkart2_checkpoint.pt
+# Nombres de pistas válidos: python listar_pistas.py
+supertuxkart3:
+  env_id: supertuxkart/flattened_multidiscrete-v0
+  replay_memory_size: 200000
+  mini_batch_size: 64
+  epsilon_init: 1
+  epsilon_decay: 0.99
+  epsilon_min: 0.05
+  network_sync_rate: 1000
+  learning_rate_a: 0.0001
+  discount_factor_g: 0.99
+  stop_on_reward: 100000
+  fc1_nodes: 512                # debe ser igual que en supertuxkart2 para continuar
+  optimize_every_steps: 4
+  max_grad_norm: 10
+  pistas: null                    # una al azar en cada episodio (o null = todas las del juego)
+  modo_pistas: aleatorio        # "aleatorio" o "rotar" (por orden)
+  media_mejor_modelo: 20        # mejor modelo = mejor media de 20 episodios seguidos
+  env_make_params:
+    track: null                 # la elige 'pistas' (si 'pistas' es null: aleatoria entre todas)
+    num_kart: 3
+    difficulty: 0
+    laps: 1
+    max_episode_steps: 1500
+  wrapper_params:
+    max_steps_sin_progreso: 100
+    castigo: 1.0
+  recompensa_params:            # los mismos valores que supertuxkart2
+    peso_avance: 1.0
+    premio_adelantar: 1.0
+    castigo_tiempo: 0.01
+    castigo_fuera_pista: 0.2
+    margen_pista: 0.0
+    castigo_contrario: 0.5
+    umbral_contrario: 0.1
+    pasos_contrario: 3
+    premio_meta: 10.0
+    premio_posicion_final: 10.0
+    escala: 1.0

@@ -1,0 +1,6 @@
+# PyTorch se instala aparte (ver README: elige CUDA o CPU en pytorch.org)
+pystk2-gymnasium[cli]   # incluye el comando `pystk2 race`
+gymnasium[classic-control]
+pyyaml
+matplotlib
+numpy

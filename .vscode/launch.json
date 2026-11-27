@@ -1,0 +1,114 @@
+{
+    // Configuraciones para ejecutar y depurar con F5 en VS Code
+    // (vídeos 4-5, fase 4: depurar el bucle con puntos de ruptura)
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "1. Prueba del entorno (acciones aleatorias)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/prueba_entorno.py",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "2. Entrenar CartPole",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["cartpole1", "--train"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "3. Probar CartPole",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["cartpole1"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "4. Entrenar SuperTuxKart",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart1", "--train"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "4b. Continuar entrenamiento SuperTuxKart",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart1", "--train", "--continuar"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5. Probar SuperTuxKart (con ventana)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart1"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5b. Entrenar SuperTuxKart con recompensa mejorada (supertuxkart2)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart2", "--train"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5c. Probar supertuxkart2 (con ventana)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart2"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5d. Varias pistas: empezar desde el checkpoint de supertuxkart2",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart3", "--train", "--continuar", "runs/supertuxkart2_checkpoint.pt"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "5e. Varias pistas: continuar supertuxkart3",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/agent.py",
+            "args": ["supertuxkart3", "--train", "--continuar"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "6. Carrera con pystk2 race (agente DQN)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/carrera.py",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "7. Carrera DQN contra el agente heurístico del repo",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/carrera.py",
+            // Ajusta la ruta a donde hayas descomprimido pystk2-gymnasium-main
+            "args": ["${workspaceFolder}/../pystk2-gymnasium-main/examples/heuristic_agent"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        }
+    ]
+}
